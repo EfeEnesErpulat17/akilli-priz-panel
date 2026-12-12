@@ -402,7 +402,14 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+    import {
+      getAuth,
+      signInWithEmailAndPassword,
+      onAuthStateChanged,
+      signOut,
+      setPersistence,
+      inMemoryPersistence
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
     import {
       getDatabase,
       ref,
@@ -436,6 +443,9 @@
     const app = initializeApp(firebaseConfig);
     const auth = getAuth(app);
     const db = getDatabase(app);
+
+    await setPersistence(auth, inMemoryPersistence);
+    await signOut(auth);
 
     const historyPower = [];
     const maxPoints = 60;
@@ -744,10 +754,9 @@
 
     logoutBtn.addEventListener("click", async () => {
       await signOut(auth);
-      location.reload();   // dinleyicileri kapat, giriş ekranına dön
+      location.reload();
     });
 
-    // Bir kez giriş yapan cihazda oturum hatırlanır; sunumda tekrar şifre sorulmaz.
     onAuthStateChanged(auth, (user) => {
       if (user) {
         loginForm.classList.add("hidden");
