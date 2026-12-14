@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Akıllı Priz Kontrol Paneli</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Akıllı Priz" />
   <style>
     :root {
       --bg: #0f172a;
@@ -332,6 +336,27 @@
       display: none !important;
     }
 
+    .notif-btn.on {
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      max-width: min(92vw, 520px);
+      background: #7f1d1d;
+      color: #fee2e2;
+      border: 1px solid var(--danger);
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      z-index: 50;
+    }
+
     .log-item.alert {
       background: var(--danger-bg);
       border-left: 3px solid var(--danger);
@@ -347,6 +372,7 @@
       <div class="status-group">
         <span id="prizOnlineBadge" class="online-pill">Priz: Kontrol ediliyor</span>
         <div id="connStatus" class="subtitle">Bağlanıyor...</div>
+        <button id="notifBtn" class="logout-btn notif-btn hidden" type="button">🔔 Bildirimleri aç</button>
         <button id="logoutBtn" class="logout-btn hidden" type="button">Çıkış</button>
       </div>
     </header>
@@ -400,6 +426,8 @@
     </div>
   </div>
 
+  <div id="toast" class="toast hidden" role="alert"></div>
+
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
     import {
@@ -420,6 +448,12 @@
       set,
       serverTimestamp
     } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+    import {
+      getMessaging,
+      getToken,
+      onMessage,
+      isSupported
+    } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyCUq1UxZHEGyt5zV2TyA-PtAwN3KkHTVTM",
@@ -432,6 +466,10 @@
     };
 
     const BASE_PATH = "prizler/priz_101";
+
+    // Firebase Console > Proje ayarları > Cloud Messaging > Web Push sertifikaları > "Anahtar çifti"
+    // (Bu anahtar herkese açıktır, gizli değildir.)
+    const VAPID_KEY = "BHYDC-dgf8KvNmzV7jN5wVQYYKp8_0VrtXYit27owfcrHpLFSPk_M-1GfBf8h3nPD3NvH9mqYRXexOXnuKWOtKA";
 
     const DEVICE_MAP = {
       1: "Fan",
@@ -736,7 +774,86 @@
     const loginError = document.getElementById("loginError");
     const panel = document.getElementById("panel");
     const logoutBtn = document.getElementById("logoutBtn");
+    const notifBtn = document.getElementById("notifBtn");
+    const toast = document.getElementById("toast");
     let listenersStarted = false;
+    let messaging = null;
+    let toastTimer = null;
+
+    function showToast(text) {
+      toast.textContent = text;
+      toast.classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.add("hidden"), 8000);
+    }
+
+    function setNotifState(on, label) {
+      notifBtn.textContent = label || (on ? "🔔 Bildirimler açık" : "🔔 Bildirimleri aç");
+      notifBtn.classList.toggle("on", Boolean(on));
+    }
+
+    // Token'ı alır ve kullanicilar/{uid}/fcm_tokenlari/{token}=true yazar (bildirim.py buradan okur).
+    async function registerToken() {
+      if (!VAPID_KEY || VAPID_KEY.startsWith("BURAYA")) {
+        throw new Error("VAPID anahtarı girilmemiş");
+      }
+      const swReg = await navigator.serviceWorker.register("./firebase-messaging-sw.js");
+      const token = await getToken(messaging, { vapidKey: VAPID_KEY, serviceWorkerRegistration: swReg });
+      if (!token) throw new Error("Token alınamadı");
+      await set(ref(db, `kullanicilar/${auth.currentUser.uid}/fcm_tokenlari/${token}`), true);
+      return token;
+    }
+
+    async function initNotifications() {
+      notifBtn.classList.remove("hidden");
+      if (!(await isSupported()) || !("Notification" in window)) {
+        // iPhone: bildirim yalnızca siteyi "Ana Ekrana Ekle" ile açınca desteklenir.
+        setNotifState(false, "🔕 Bildirim desteklenmiyor");
+        notifBtn.title = "iPhone'da: Paylaş > Ana Ekrana Ekle, sonra uygulamadan açın.";
+        notifBtn.disabled = true;
+        return;
+      }
+      messaging = getMessaging(app);
+
+      // Site açıkken gelen bildirim tarayıcı tarafından gösterilmez: ekranda göster.
+      onMessage(messaging, (payload) => {
+        const n = payload.notification || {};
+        showToast(`${n.title || "Bildirim"} — ${n.body || ""}`);
+      });
+
+      // İzin daha önce verildiyse sessizce token'ı yenile (düğmeye gerek yok).
+      if (Notification.permission === "granted") {
+        try {
+          await registerToken();
+          setNotifState(true);
+        } catch (err) {
+          console.warn("Bildirim kaydı:", err);
+          setNotifState(false, "🔔 Bildirimleri aç (hata)");
+        }
+      } else if (Notification.permission === "denied") {
+        setNotifState(false, "🔕 Bildirim izni kapalı");
+        notifBtn.title = "Tarayıcı ayarlarından bu site için bildirim iznini açın.";
+      }
+    }
+
+    // İzin isteği bir dokunuşla başlamalı (Safari/iPhone kuralı).
+    notifBtn.addEventListener("click", async () => {
+      if (!messaging) return;
+      try {
+        const izin = await Notification.requestPermission();
+        if (izin !== "granted") {
+          setNotifState(false, "🔕 Bildirim izni verilmedi");
+          return;
+        }
+        notifBtn.textContent = "Kaydediliyor...";
+        await registerToken();
+        setNotifState(true);
+        showToast("Bildirimler açıldı ✓ Priz otomatik kapanırsa bu cihaza haber verilecek.");
+      } catch (err) {
+        setNotifState(false, "🔔 Bildirimleri aç (hata)");
+        showToast(`Bildirim açılamadı: ${err.message}`);
+      }
+    });
 
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -764,10 +881,12 @@
         if (!listenersStarted) {
           listenersStarted = true;
           startApp();
+          initNotifications();
         }
       } else {
         panel.classList.add("hidden");
         logoutBtn.classList.add("hidden");
+        notifBtn.classList.add("hidden");
         loginForm.classList.remove("hidden");
         connStatus.textContent = "Giriş yapılmadı";
       }
